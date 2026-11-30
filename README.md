@@ -1,6 +1,10 @@
-# HyperOS 4 Port For Any Device
+# HyperOS 4 Port For Any Device (MTK Only)
 
-Automated, maximum-speed GitHub Actions workflow that ports the fixed **HyperOS 4 Base ROM** (`AIR.OS4.0.0.8.XONCNXM.A17PORT.zip`) to any compatible Xiaomi / Redmi / POCO device using your target device's Stock ROM, builds a validated sparse `super.img` with your chosen super partition size, and uploads it directly to **Gofile.io**.
+> [!IMPORTANT]
+> **ONLY for MediaTek (MTK) Xiaomi / Redmi / POCO devices — NOT for Qualcomm Snapdragon devices!**
+> The base ROM (`AIR.OS4.0.0.8.XONCNXM.A17PORT.zip`) is built for MediaTek (`air`) and is intended strictly for MediaTek-to-MediaTek porting.
+
+Automated, maximum-speed GitHub Actions workflow that ports the fixed **HyperOS 4 Base ROM** (`AIR.OS4.0.0.8.XONCNXM.A17PORT.zip`) to any compatible **MediaTek (MTK)** Xiaomi / Redmi / POCO device using your target device's Stock ROM, builds a validated sparse `super.img` with your chosen super partition size, and uploads it directly to **Gofile.io**.
 
 ## What It Does Automatically
 

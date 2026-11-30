@@ -1,10 +1,10 @@
-name: HyperOS 4 Universal Port Builder
+name: HyperOS 4 Universal Port Builder (MTK Only)
 
 on:
   workflow_dispatch:
     inputs:
       stock_rom_url:
-        description: "Stock ROM URL (OTA payload.bin zip, Fastboot super.img tgz/zip, or direct super.img)"
+        description: "MTK Device Stock ROM URL ONLY — NOT for Snapdragon (OTA payload.bin zip, Fastboot super.img tgz/zip, or direct super.img)"
         required: true
         type: string
       device_codename:
