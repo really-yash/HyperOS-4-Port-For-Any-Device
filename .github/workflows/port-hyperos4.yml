@@ -1,0 +1,275 @@
+name: HyperOS 4 Universal Port Builder
+
+on:
+  workflow_dispatch:
+    inputs:
+      stock_rom_url:
+        description: "Stock ROM URL (OTA payload.bin zip, Fastboot super.img tgz/zip, or direct super.img)"
+        required: true
+        type: string
+      device_codename:
+        description: "Target device codename (renames air.xml -> <codename>.xml, e.g. spring, air, garnet)"
+        required: true
+        type: string
+      super_size_gb:
+        description: "Super partition size in GB (e.g. 7, 7.5, 8, 8.5, 9, 10, 12 — or exact bytes, or 'auto')"
+        required: true
+        default: "7"
+        type: string
+      lcd_density:
+        description: "Display LCD density for ro.sf.lcd_density in product/etc/build.prop (e.g. 320, 420, 440)"
+        required: true
+        default: "420"
+        type: string
+      fps_list:
+        description: "Supported refresh rates (comma-separated, e.g. 60,90 or 60,90,120)"
+        required: true
+        default: "60,90,120"
+        type: string
+      battery_capacity:
+        description: "Battery capacity in mAh (e.g. 5000, 5160, 6000)"
+        required: true
+        default: "5000"
+        type: string
+      dolby_support:
+        description: "Dolby support in device_features XML (true = supported, false = disabled)"
+        required: true
+        default: false
+        type: boolean
+      aod_support:
+        description: "Always-On Display (AOD) support in device_features XML"
+        required: true
+        default: false
+        type: boolean
+      partition_layout:
+        description: "Super dynamic partition layout (keep 'auto' to auto-detect from Stock ROM)"
+        required: true
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - ab_main
+          - ab_qti
+          - ab_xiaomi
+          - a_only_qti
+          - a_only_main
+      gofile_token:
+        description: "Optional Gofile API token (leave empty for anonymous upload or set GOFILE_TOKEN secret)"
+        required: false
+        default: ""
+        type: string
+
+# Hardcoded immutable Base ROM (cannot be changed via workflow inputs)
+env:
+  BASE_ROM_URL: "https://excellmedia.dl.sourceforge.net/project/portmods-air/HyperOS4/AIR.OS4.0.0.8.XONCNXM.A17PORT.zip?viasf=1&fid=34eaf3926a6535cb&e=1796128519&st=taTir8XPP4qZurLDxpxFtg"
+  BASE_ROM_FALLBACK_URL: "https://sourceforge.net/projects/portmods-air/files/HyperOS4/AIR.OS4.0.0.8.XONCNXM.A17PORT.zip/download"
+
+jobs:
+  port-hyperos4:
+    name: "Port HyperOS 4 (${{ inputs.device_codename }})"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare high-speed NVMe workspace & install tools
+        id: prep
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/*.sh scripts/*.py
+
+          # Free maximum disk space for multi-GB ROM processing
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/lib/android \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift \
+            /usr/local/share/boost || true
+
+          # Pick fastest/largest filesystem (/mnt ephemeral NVMe SSD if larger than /)
+          ROOT_AVAIL=$(df --output=avail / | tail -1)
+          MNT_AVAIL=$(df --output=avail /mnt 2>/dev/null | tail -1 || echo 0)
+          if [ "$MNT_AVAIL" -gt "$ROOT_AVAIL" ]; then
+            WORKDIR="/mnt/hos4_work"
+            sudo mkdir -p "$WORKDIR"
+            sudo chown -R "$(id -u):$(id -g)" "$WORKDIR"
+          else
+            WORKDIR="$HOME/hos4_work"
+            mkdir -p "$WORKDIR"
+          fi
+          mkdir -p "$WORKDIR"/{dl_base,dl_stock,base_imgs,stock_imgs,out,tools_tmp}
+          echo "workdir=$WORKDIR" >> "$GITHUB_OUTPUT"
+          df -h "$WORKDIR"
+
+          # Install system packages
+          sudo apt-get -o Acquire::Retries=5 update -qq
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends -qq \
+            aria2 curl jq unzip p7zip-full pigz zstd lz4 brotli xxd attr \
+            e2fsprogs android-sdk-libsparse-utils python3 ca-certificates
+
+          # Download Android partition tools in parallel for maximum setup speed
+          TDIR="$WORKDIR/tools_tmp"
+          LP_BASE="https://raw.githubusercontent.com/Exynos-nibba/lpunpack-lpmake-mirror/d0f9da322b764871e54072d1b3e9d67c09cd715c/binary"
+
+          (
+            gh release download --repo ssut/payload-dumper-go --pattern '*linux_amd64.tar.gz' --dir "$TDIR/pd"
+            tar -xzf "$TDIR"/pd/payload-dumper-go*linux_amd64.tar.gz -C "$TDIR/pd"
+            sudo install -m 0755 "$(find "$TDIR/pd" -type f -name payload-dumper-go | head -n1)" /usr/local/bin/payload-dumper-go
+          ) &
+
+          (
+            gh release download --repo sekaiacg/erofs-utils --pattern '*Linux_x86_64.zip' --dir "$TDIR/erofs"
+            unzip -q -o "$TDIR"/erofs/*Linux_x86_64.zip -d "$TDIR/erofs/unpacked"
+            sudo install -m 0755 "$(find "$TDIR/erofs/unpacked" -type f -name extract.erofs | head -n1)" /usr/local/bin/extract.erofs
+            sudo install -m 0755 "$(find "$TDIR/erofs/unpacked" -type f -name mkfs.erofs | head -n1)" /usr/local/bin/mkfs.erofs
+          ) &
+
+          (
+            curl -fsSL "$LP_BASE/lpunpack" -o "$TDIR/lpunpack"
+            sudo install -m 0755 "$TDIR/lpunpack" /usr/local/bin/lpunpack
+          ) &
+
+          (
+            curl -fsSL "$LP_BASE/lpmake" -o "$TDIR/lpmake"
+            sudo install -m 0755 "$TDIR/lpmake" /usr/local/bin/lpmake
+          ) &
+
+          wait
+          rm -rf "$TDIR"
+
+          echo ">>> Verified installed tools:"
+          which aria2c payload-dumper-go extract.erofs mkfs.erofs lpunpack lpmake simg2img pigz zstd
+          extract.erofs -V || true
+
+      - name: Download & unpack Base ROM (Hardcoded HyperOS 4)
+        env:
+          WORKDIR: ${{ steps.prep.outputs.workdir }}
+        run: |
+          set -euo pipefail
+          ./scripts/download_fast.sh \
+            "$BASE_ROM_URL" \
+            "$WORKDIR/dl_base" \
+            "base_rom.zip" \
+            "$BASE_ROM_FALLBACK_URL"
+
+          ./scripts/extract_rom.sh \
+            "$WORKDIR/dl_base/base_rom.zip" \
+            "$WORKDIR/base_imgs" \
+            "product,system,system_ext,mi_ext"
+
+          # Immediately free downloaded base archive space
+          rm -rf "$WORKDIR/dl_base"
+          echo ">>> Base ROM partitions ready:"
+          ls -lh "$WORKDIR/base_imgs"
+          df -h "$WORKDIR"
+
+      - name: Download & unpack Stock ROM
+        env:
+          WORKDIR: ${{ steps.prep.outputs.workdir }}
+          STOCK_URL: ${{ inputs.stock_rom_url }}
+        run: |
+          set -euo pipefail
+          ./scripts/download_fast.sh \
+            "$STOCK_URL" \
+            "$WORKDIR/dl_stock"
+
+          STOCK_FILE=$(find "$WORKDIR/dl_stock" -maxdepth 2 -type f -printf '%s %p\n' | sort -nr | head -n1 | cut -d' ' -f2-)
+          echo ">>> Stock ROM downloaded: $STOCK_FILE"
+
+          ./scripts/extract_rom.sh \
+            "$STOCK_FILE" \
+            "$WORKDIR/stock_imgs" \
+            "product,odm,odm_dlkm,vendor,vendor_dlkm,system_dlkm" \
+            "$WORKDIR/stock_lp_meta.json"
+
+          # Immediately free downloaded stock archive space
+          rm -rf "$WORKDIR/dl_stock"
+          echo ">>> Stock ROM partitions ready:"
+          ls -lh "$WORKDIR/stock_imgs"
+          df -h "$WORKDIR"
+
+      - name: Patch & repack Base product.img
+        env:
+          WORKDIR: ${{ steps.prep.outputs.workdir }}
+          CODENAME: ${{ inputs.device_codename }}
+          DOLBY: ${{ inputs.dolby_support }}
+          BATTERY: ${{ inputs.battery_capacity }}
+          FPS_LIST: ${{ inputs.fps_list }}
+          AOD: ${{ inputs.aod_support }}
+          DENSITY: ${{ inputs.lcd_density }}
+        run: |
+          set -euo pipefail
+          ./scripts/repack_product.sh \
+            "$WORKDIR/base_imgs/product.img" \
+            "$WORKDIR/stock_imgs/product.img" \
+            "$WORKDIR" \
+            "$CODENAME" \
+            "$DOLBY" \
+            "$BATTERY" \
+            "$FPS_LIST" \
+            "$AOD" \
+            "$DENSITY"
+
+          # Stock product.img is no longer needed; free space before building super.img
+          rm -f "$WORKDIR/stock_imgs/product.img"
+          df -h "$WORKDIR"
+
+      - name: Build & validate sparse super.img
+        env:
+          WORKDIR: ${{ steps.prep.outputs.workdir }}
+          SUPER_SIZE: ${{ inputs.super_size_gb }}
+          LAYOUT: ${{ inputs.partition_layout }}
+        run: |
+          set -euo pipefail
+          META_ARG=()
+          [ -f "$WORKDIR/stock_lp_meta.json" ] && META_ARG=(--stock-meta "$WORKDIR/stock_lp_meta.json")
+
+          python3 ./scripts/build_super.py \
+            --base-dir "$WORKDIR/base_imgs" \
+            --stock-dir "$WORKDIR/stock_imgs" \
+            --super-size "$SUPER_SIZE" \
+            --layout "$LAYOUT" \
+            "${META_ARG[@]}" \
+            --output "$WORKDIR/out/super.img"
+
+          # Free partition images after super.img passes full chunk & geometry validation
+          rm -rf "$WORKDIR/base_imgs" "$WORKDIR/stock_imgs"
+          ls -lh "$WORKDIR/out/super.img"
+          df -h "$WORKDIR"
+
+      - name: Upload super.img to Gofile at maximum speed
+        id: upload
+        env:
+          WORKDIR: ${{ steps.prep.outputs.workdir }}
+          GOFILE_TOKEN: ${{ inputs.gofile_token || secrets.GOFILE_TOKEN }}
+        run: |
+          set -euo pipefail
+          ./scripts/upload_gofile.sh "$WORKDIR/out/super.img" "$GOFILE_TOKEN"
+
+      - name: Write Build Summary
+        run: |
+          {
+            echo "## HyperOS 4 Port Build Complete"
+            echo ""
+            echo "### Download Link: ${{ steps.upload.outputs.download_page }}"
+            echo ""
+            echo "| Setting | Value |"
+            echo "| :--- | :--- |"
+            echo "| **Gofile URL** | ${{ steps.upload.outputs.download_page }} |"
+            echo "| **Output File** | \`super.img\` (${{ steps.upload.outputs.human_size }}) |"
+            echo "| **MD5** | \`${{ steps.upload.outputs.md5 }}\` |"
+            echo "| **Upload Speed** | **${{ steps.upload.outputs.ul_speed }} MB/s** (${{ steps.upload.outputs.ul_time }}s via \`${{ steps.upload.outputs.server_name }}\`) |"
+            echo "| **Base ROM** | \`AIR.OS4.0.0.8.XONCNXM.A17PORT.zip\` (fixed) |"
+            echo "| **Device Codename** | \`${{ inputs.device_codename }}\` (\`air.xml\` -> \`${{ inputs.device_codename }}.xml\`) |"
+            echo "| **Super Size** | \`${{ inputs.super_size_gb }}\` (layout: \`${{ inputs.partition_layout }}\`) |"
+            echo "| **LCD Density** | \`${{ inputs.lcd_density }}\` |"
+            echo "| **FPS List** | \`${{ inputs.fps_list }}\` |"
+            echo "| **Battery Capacity** | \`${{ inputs.battery_capacity }} mAh\` |"
+            echo "| **Dolby Support** | \`${{ inputs.dolby_support }}\` |"
+            echo "| **AOD Support** | \`${{ inputs.aod_support }}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
