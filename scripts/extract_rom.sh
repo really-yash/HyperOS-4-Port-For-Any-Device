@@ -122,17 +122,40 @@ unpack_super_file() {
 unpack_payload_file() {
   local payload_file="$1"
   echo ">>> Inspecting payload.bin: $(basename "$payload_file")"
-  if [ -n "$META_OUT" ]; then
-    python3 "$SCRIPT_DIR/lp_inspect.py" "$payload_file" -o "$META_OUT" || echo "::warning::lp_inspect failed on $payload_file"
+  local inspect_json="$TMP_DIR/payload_inspect.json"
+  python3 "$SCRIPT_DIR/lp_inspect.py" "$payload_file" -o "$inspect_json" || {
+    echo "::warning::lp_inspect failed on $payload_file"
+    inspect_json=""
+  }
+  if [ -n "$META_OUT" ] && [ -n "$inspect_json" ] && [ -f "$inspect_json" ]; then
+    cp -f "$inspect_json" "$META_OUT"
+  fi
+
+  # Filter requested partitions to ONLY those actually present in payload.bin
+  # (payload-dumper-go v2 aborts the whole extraction if any -p name is missing!)
+  local filtered_csv="$PARTS_CSV"
+  if [ -n "$inspect_json" ] && [ -f "$inspect_json" ]; then
+    filtered_csv=$(python3 -c '
+import json, sys
+wanted = [p.strip() for p in sys.argv[1].split(",") if p.strip()]
+avail = set(json.load(open(sys.argv[2])).get("partitions", []))
+present = [p for p in wanted if p in avail]
+missing = [p for p in wanted if p not in avail]
+if missing:
+    print(f">>> Skipping optional partitions not in payload.bin: {missing}", file=sys.stderr)
+print(",".join(present))
+' "$PARTS_CSV" "$inspect_json")
+  fi
+
+  if [ -z "$filtered_csv" ]; then
+    echo "::error::None of the requested partitions ($PARTS_CSV) exist in payload.bin!"
+    exit 1
   fi
 
   local pd_out="$TMP_DIR/payload_out"
   mkdir -p "$pd_out"
-  echo ">>> Extracting [${PARTS_CSV}] via payload-dumper-go (${NPROC} threads)..."
-  # payload-dumper-go exits 0 even if some optional partitions aren't in payload; filter with -p
-  payload-dumper-go -c "$NPROC" -p "$PARTS_CSV" -o "$pd_out" "$payload_file" || {
-    echo ">>> Filtered dump had warnings; verifying extracted images..."
-  }
+  echo ">>> Extracting [${filtered_csv}] via payload-dumper-go (${NPROC} threads)..."
+  payload-dumper-go -c "$NPROC" -p "$filtered_csv" -o "$pd_out" "$payload_file"
   [[ "$payload_file" == "$TMP_DIR"* ]] && rm -f "$payload_file"
 
   ls -lh "$pd_out" || true

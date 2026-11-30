@@ -279,11 +279,14 @@ def patch_device_features(
     set_xattrs: bool,
 ):
     log("=== [5/6] Device Features XML (rename air.xml -> <codename>.xml & patch) ===")
-    codename = codename.strip()
-    if codename.lower().endswith(".xml"):
+    raw_codename = codename.strip()
+    codename = raw_codename.lower()
+    if codename.endswith(".xml"):
         codename = codename[:-4]
     if not codename:
         raise ValueError("device_codename cannot be empty")
+    if raw_codename != codename:
+        log(f"  Normalized codename: '{raw_codename}' -> '{codename}' (Android device_features is lowercase)")
 
     df_dir = base_prod / "etc" / "device_features"
     if not df_dir.is_dir():

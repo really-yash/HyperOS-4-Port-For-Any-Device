@@ -66,9 +66,10 @@ on:
         type: string
 
 # Hardcoded immutable Base ROM (cannot be changed via workflow inputs)
+# Primary uses SourceForge auto-mirror (routes US GitHub runner to fastest US mirror instead of India)
 env:
-  BASE_ROM_URL: "https://excellmedia.dl.sourceforge.net/project/portmods-air/HyperOS4/AIR.OS4.0.0.8.XONCNXM.A17PORT.zip?viasf=1&fid=34eaf3926a6535cb&e=1796128519&st=taTir8XPP4qZurLDxpxFtg"
-  BASE_ROM_FALLBACK_URL: "https://sourceforge.net/projects/portmods-air/files/HyperOS4/AIR.OS4.0.0.8.XONCNXM.A17PORT.zip/download"
+  BASE_ROM_URL: "https://sourceforge.net/projects/portmods-air/files/HyperOS4/AIR.OS4.0.0.8.XONCNXM.A17PORT.zip/download"
+  BASE_ROM_FALLBACK_URL: "https://excellmedia.dl.sourceforge.net/project/portmods-air/HyperOS4/AIR.OS4.0.0.8.XONCNXM.A17PORT.zip?viasf=1&fid=34eaf3926a6535cb&e=1796128519&st=taTir8XPP4qZurLDxpxFtg"
 
 jobs:
   port-hyperos4:
