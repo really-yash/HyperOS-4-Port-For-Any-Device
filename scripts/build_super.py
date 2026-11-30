@@ -32,11 +32,15 @@ BASE_PARTS = ["system", "system_ext", "product", "mi_ext"]
 STOCK_PARTS = ["vendor", "odm", "vendor_dlkm", "odm_dlkm", "system_dlkm"]
 
 LAYOUT_PRESETS = {
+    "ab_mediatek": ("mediatek_dynamic_partitions", True, True),
+    "ab_mtk": ("mtk_dynamic_partitions", True, True),
     "ab_main": ("main", True, True),
     "ab_qti": ("qti_dynamic_partitions", True, True),
     "ab_xiaomi": ("xiaomi_dynamic_partitions", True, True),
-    "a_only_qti": ("qti_dynamic_partitions", False, False),
+    "a_only_mediatek": ("mediatek_dynamic_partitions", False, False),
+    "a_only_mtk": ("mtk_dynamic_partitions", False, False),
     "a_only_main": ("main", False, False),
+    "a_only_qti": ("qti_dynamic_partitions", False, False),
 }
 
 

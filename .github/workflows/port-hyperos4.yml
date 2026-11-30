@@ -42,17 +42,21 @@ on:
         default: false
         type: boolean
       partition_layout:
-        description: "Super dynamic partition layout (keep 'auto' to auto-detect from Stock ROM)"
+        description: "Super dynamic partition layout (keep 'auto' to auto-detect exact group from Stock ROM)"
         required: true
         default: "auto"
         type: choice
         options:
           - auto
+          - ab_mediatek
+          - ab_mtk
           - ab_main
           - ab_qti
           - ab_xiaomi
-          - a_only_qti
+          - a_only_mediatek
+          - a_only_mtk
           - a_only_main
+          - a_only_qti
       gofile_token:
         description: "Optional Gofile API token (leave empty for anonymous upload or set GOFILE_TOKEN secret)"
         required: false

@@ -8,7 +8,7 @@ Automated, maximum-speed GitHub Actions workflow that ports the fixed **HyperOS 
    - `product.img`, `system.img`, `system_ext.img`, `mi_ext.img`
 2. **Downloads & unpacks your target Stock ROM** (supports OTA `payload.bin` `.zip`, Fastboot `super.img` `.tgz`/`.zip`/`.7z`, or direct `super.img` from Direct URL, SourceForge, Google Drive, PixelDrain, MediaFire, Gofile, MEGA) and extracts:
    - `product.img`, `odm.img`, `odm_dlkm.img`, `vendor.img`, `vendor_dlkm.img`, `system_dlkm.img`
-   - Auto-detects the Stock ROM's dynamic partition layout (`main` / `qti_dynamic_partitions` / `xiaomi_dynamic_partitions`, Virtual A/B vs A-only).
+   - Auto-detects the Stock ROM's dynamic partition layout (`mediatek_dynamic_partitions` / `mtk_dynamic_partitions` / `main` / `qti_dynamic_partitions` / `xiaomi_dynamic_partitions`, Virtual A/B vs A-only).
 3. **Patches Base `product.img`** (preserving full SELinux `file_contexts` & `fs_config` for EROFS and xattrs for EXT4):
    - Replaces `product/etc/displayconfig/display_id_*.xml` from Stock ROM.
    - Replaces the 4 core overlays in `product/overlay/` from Stock ROM:
