@@ -77,7 +77,7 @@ download_gofile() {
 download_gdrive() {
   local gd_url="$1"
   local cookie_file="${TMPDIR:-/tmp}/gdrive_cookies_$$.txt"
-  trap 'rm -f "$cookie_file"' RETURN
+  rm -f "$cookie_file"
 
   # Extract Google Drive file ID from any URL format:
   # - drive.usercontent.google.com/download?id=FILE_ID&...
@@ -180,18 +180,19 @@ if m_form:
       --summary-interval=15 \
       --console-log-level=notice \
       "${extra_args[@]}" \
-      "$direct_url" && return 0
+      "$direct_url" && { rm -f "$cookie_file"; return 0; }
 
     echo ">>> aria2c failed on Google Drive stream; falling back to curl..."
     rm -rf "$OUT_DIR"/*
     local curl_args=(-fL --retry 5 --retry-delay 2 --tcp-nodelay -A "$UA")
     [ -s "$cookie_file" ] && curl_args+=(-b "$cookie_file")
     if [ -n "$target_name" ]; then
-      curl "${curl_args[@]}" -o "$target_name" "$direct_url" && return 0
+      curl "${curl_args[@]}" -o "$target_name" "$direct_url" && { rm -f "$cookie_file"; return 0; }
     else
-      curl "${curl_args[@]}" -J -O "$direct_url" && return 0
+      curl "${curl_args[@]}" -J -O "$direct_url" && { rm -f "$cookie_file"; return 0; }
     fi
   fi
+  rm -f "$cookie_file"
 
   # 4. Final fallback: install and use gdown
   echo ">>> Direct Google Drive stream failed; falling back to gdown..."
