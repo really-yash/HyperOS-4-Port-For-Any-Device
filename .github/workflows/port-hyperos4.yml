@@ -42,19 +42,21 @@ on:
         default: false
         type: boolean
       partition_layout:
-        description: "Super dynamic partition layout (keep 'auto' to auto-detect exact group from Stock ROM)"
+        description: "Super partition layout (auto detects Virtual A/B, A/B, or A-only + exact group from Stock ROM)"
         required: true
         default: "auto"
         type: choice
         options:
           - auto
+          - virtual_ab_mediatek
+          - virtual_ab_mtk
+          - virtual_ab_main
+          - virtual_ab_qti
+          - virtual_ab_xiaomi
           - ab_mediatek
-          - ab_mtk
           - ab_main
           - ab_qti
-          - ab_xiaomi
           - a_only_mediatek
-          - a_only_mtk
           - a_only_main
           - a_only_qti
       gofile_token:
