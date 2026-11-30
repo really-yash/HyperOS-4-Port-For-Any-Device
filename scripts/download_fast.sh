@@ -92,18 +92,145 @@ download_gofile() {
     -o "$target_name" "$link"
 }
 
+download_gdrive() {
+  local gd_url="$1"
+  local cookie_file="${TMPDIR:-/tmp}/gdrive_cookies_$$.txt"
+  trap 'rm -f "$cookie_file"' RETURN
+
+  # Extract Google Drive file ID from any URL format:
+  # - drive.usercontent.google.com/download?id=FILE_ID&...
+  # - drive.google.com/file/d/FILE_ID/view
+  # - drive.google.com/uc?id=FILE_ID&export=download
+  # - drive.google.com/open?id=FILE_ID
+  local file_id
+  file_id=$(python3 -c '
+import re, sys, urllib.parse
+u = sys.argv[1]
+q = urllib.parse.parse_qs(urllib.parse.urlparse(u).query)
+if "id" in q and q["id"]:
+    print(q["id"][0])
+    sys.exit(0)
+m = re.search(r"/d/([A-Za-z0-9_-]{10,})", u)
+if m:
+    print(m.group(1))
+' "$gd_url")
+
+  echo ">>> Google Drive File ID: ${file_id:-unknown}"
+
+  local direct_url=""
+  local detected_name=""
+
+  probe_gdrive_direct() {
+    local test_url="$1"
+    local hdrs
+    hdrs=$(curl -fsSLI -A "$UA" --max-time 25 "$test_url" 2>/dev/null || true)
+    local ctype
+    ctype=$(echo "$hdrs" | grep -i '^content-type:' | tail -n1 | tr -d '\r')
+    if [ -n "$ctype" ] && ! echo "$ctype" | grep -qi 'text/html'; then
+      direct_url="$test_url"
+      detected_name=$(echo "$hdrs" | grep -i '^content-disposition:' | tail -n1 | sed -nE 's/.*filename="?([^";\r\n]+)"?.*/\1/p' | tr -d '\r' || true)
+      return 0
+    fi
+    return 1
+  }
+
+  # 1. Try exact usercontent URL first (if provided)
+  if [[ "$gd_url" == *"drive.usercontent.google.com"* ]]; then
+    probe_gdrive_direct "$gd_url" || true
+  fi
+
+  # 2. Try fresh canonical confirm=t usercontent URL (works even if old uuid/at token expired!)
+  if [ -z "$direct_url" ] && [ -n "$file_id" ]; then
+    probe_gdrive_direct "https://drive.usercontent.google.com/download?id=${file_id}&export=download&confirm=t" || true
+  fi
+
+  # 3. Parse Google Drive HTML virus-scan confirmation form (<form id="download-form">)
+  if [ -z "$direct_url" ] && [ -n "$file_id" ]; then
+    echo ">>> Parsing Google Drive confirmation webpage..."
+    local html_file="${TMPDIR:-/tmp}/gdrive_page_$$.html"
+    curl -fsSL -A "$UA" -c "$cookie_file" --max-time 30 \
+      "https://drive.usercontent.google.com/download?id=${file_id}&export=download" \
+      -o "$html_file" 2>/dev/null || \
+    curl -fsSL -A "$UA" -c "$cookie_file" --max-time 30 \
+      "https://drive.google.com/uc?export=download&id=${file_id}" \
+      -o "$html_file" 2>/dev/null || true
+
+    if [ -s "$html_file" ]; then
+      direct_url=$(python3 -c '
+import html, re, sys, urllib.parse
+text = open(sys.argv[1], encoding="utf-8", errors="ignore").read()
+m_form = re.search(r"<form[^>]+id=[\"'\'']download-form[\"'\''][^>]+action=[\"'\'']([^\"'\'']+)[\"'\'']", text, re.I)
+if not m_form:
+    m_form = re.search(r"<form[^>]+action=[\"'\'']([^\"'\'']*drive\.usercontent\.google\.com/download[^\"'\'']*)[\"'\'']", text, re.I)
+if m_form:
+    action = html.unescape(m_form.group(1))
+    inputs = dict(re.findall(r"<input[^>]+type=[\"'\'']hidden[\"'\''][^>]+name=[\"'\'']([^\"'\'']+)[\"'\''][^>]+value=[\"'\'']([^\"'\'']*)[\"'\'']", text, re.I))
+    if not inputs:
+        inputs = dict(re.findall(r"name=[\"'\'']([^\"'\'']+)[\"'\''][^>]+value=[\"'\'']([^\"'\'']*)[\"'\'']", text, re.I))
+    parsed = urllib.parse.urlparse(action)
+    q = urllib.parse.parse_qs(parsed.query)
+    for k, v in inputs.items():
+        q[k] = [html.unescape(v)]
+    new_query = urllib.parse.urlencode({k: v[0] for k, v in q.items()})
+    print(urllib.parse.urlunparse(parsed._replace(query=new_query)))
+' "$html_file" || true)
+    fi
+    rm -f "$html_file"
+  fi
+
+  local target_name="${OUT_NAME:-${detected_name:-}}"
+  if [ -n "$direct_url" ]; then
+    echo ">>> Resolved Google Drive direct stream${target_name:+ (filename: $target_name)} — downloading via aria2c (16x)..."
+    local extra_args=()
+    [ -n "$target_name" ] && extra_args+=(-o "$target_name")
+    [ -s "$cookie_file" ] && extra_args+=(--load-cookies="$cookie_file")
+
+    aria2c \
+      --user-agent="$UA" \
+      -x 16 -s 16 -j 16 -k 1M \
+      --min-split-size=1M \
+      --file-allocation=none \
+      --max-tries=5 --retry-wait=2 \
+      --connect-timeout=20 --timeout=90 \
+      --allow-overwrite=true \
+      --auto-file-renaming=false \
+      --content-disposition-default-utf8=true \
+      --summary-interval=15 \
+      --console-log-level=notice \
+      "${extra_args[@]}" \
+      "$direct_url" && return 0
+
+    echo ">>> aria2c failed on Google Drive stream; falling back to curl..."
+    rm -rf "$OUT_DIR"/*
+    local curl_args=(-fL --retry 5 --retry-delay 2 --tcp-nodelay -A "$UA")
+    [ -s "$cookie_file" ] && curl_args+=(-b "$cookie_file")
+    if [ -n "$target_name" ]; then
+      curl "${curl_args[@]}" -o "$target_name" "$direct_url" && return 0
+    else
+      curl "${curl_args[@]}" -J -O "$direct_url" && return 0
+    fi
+  fi
+
+  # 4. Final fallback: install and use gdown
+  echo ">>> Direct Google Drive stream failed; falling back to gdown..."
+  if ! command -v gdown >/dev/null 2>&1; then
+    command -v pip3 >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends -qq python3-pip)
+    python3 -m pip install -q --break-system-packages gdown
+  fi
+  if [ -n "$OUT_NAME" ]; then
+    gdown --fuzzy "$gd_url" -O "$OUT_NAME"
+  else
+    gdown --fuzzy "$gd_url"
+  fi
+}
+
 download_single() {
   local src="$1"
   rm -f "$OUT_DIR"/*.aria2
 
   if [[ "$src" == *"drive.google.com"* || "$src" == *"drive.usercontent.google.com"* ]]; then
     echo ">>> Detected Google Drive link"
-    command -v gdown >/dev/null 2>&1 || python3 -m pip install -q --break-system-packages gdown
-    if [ -n "$OUT_NAME" ]; then
-      gdown --fuzzy "$src" -O "$OUT_NAME"
-    else
-      gdown --fuzzy "$src"
-    fi
+    download_gdrive "$src"
 
   elif [[ "$src" == *"mega.nz"* || "$src" == *"mega.co.nz"* ]]; then
     echo ">>> Detected MEGA link"

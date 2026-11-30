@@ -177,8 +177,10 @@ if [ "$MAGIC_HEX" = "43724155" ]; then
   exit 0
 fi
 
-# Case 2: Direct super.img (sparse 3aff26ed or raw LP geometry at 4096)
-if [[ "$LOWER_SRC" == *super*.img* ]] && [[ "$LOWER_SRC" != *.zip ]] && [[ "$LOWER_SRC" != *.tgz ]] && [[ "$LOWER_SRC" != *.tar* ]]; then
+# Case 2: Direct super.img (detected by filename OR sparse magic 3aff26ed OR raw LP geometry magic at 4096)
+LP_MAGIC_4K=$(xxd -p -s 4096 -l 4 "$SRC_PATH" 2>/dev/null || echo "")
+if [ "$MAGIC_HEX" = "3aff26ed" ] || [ "$LP_MAGIC_4K" = "67446c61" ] || \
+   { [[ "$LOWER_SRC" == *super*.img* ]] && [[ "$LOWER_SRC" != *.zip ]] && [[ "$LOWER_SRC" != *.tgz ]] && [[ "$LOWER_SRC" != *.tar* ]]; }; then
   cp_or_use="$SRC_PATH"
   if [[ "$LOWER_SRC" == *.zst || "$LOWER_SRC" == *.gz || "$LOWER_SRC" == *.xz || "$LOWER_SRC" == *.lz4 ]]; then
     mv "$SRC_PATH" "$TMP_DIR/"
