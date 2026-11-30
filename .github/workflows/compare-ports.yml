@@ -1,0 +1,222 @@
+name: Compare Booted Port vs Workflow Port
+
+on:
+  workflow_dispatch:
+    inputs:
+      reference_rom_url:
+        description: "Known-booting Reference Port super.img URL (Google Drive / Direct / Gofile)"
+        required: true
+        default: "https://drive.usercontent.google.com/download?id=1ejQAzyAVyQgXIaK0RsVRqnbhKWSxa-tK&export=download&authuser=0&confirm=t&uuid=a781fecd-7520-444e-8d5f-fe42069ae7ec&at=AMrWOn0ZjkuxAM9XuVBl8MVn-26q%3A1793712920484"
+        type: string
+      workflow_rom_url:
+        description: "Workflow-generated Port super.img URL (Gofile / Direct / Google Drive)"
+        required: true
+        default: "https://gofile.io/d/lCMEBYkh"
+        type: string
+
+jobs:
+  compare:
+    name: "Deep Diff: Reference vs Workflow super.img"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare workspace & install tools
+        id: prep
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          chmod +x scripts/*.sh scripts/*.py
+
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/lib/android \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/share/swift \
+            /usr/local/share/boost || true
+
+          ROOT_AVAIL=$(df --output=avail / | tail -1)
+          MNT_AVAIL=$(df --output=avail /mnt 2>/dev/null | tail -1 || echo 0)
+          if [ "$MNT_AVAIL" -gt "$ROOT_AVAIL" ]; then
+            WORKDIR="/mnt/hos4_cmp"
+            sudo mkdir -p "$WORKDIR"
+            sudo chown -R "$(id -u):$(id -g)" "$WORKDIR"
+          else
+            WORKDIR="$HOME/hos4_cmp"
+            mkdir -p "$WORKDIR"
+          fi
+          mkdir -p "$WORKDIR"/{dl_ref,dl_wf,ref_imgs,wf_imgs,ref_prod,wf_prod,report,tools_tmp}
+          echo "workdir=$WORKDIR" >> "$GITHUB_OUTPUT"
+          df -h "$WORKDIR"
+
+          sudo apt-get -o Acquire::Retries=5 update -qq
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends -qq \
+            aria2 curl jq unzip xxd android-sdk-libsparse-utils python3 python3-pip ca-certificates
+
+          TDIR="$WORKDIR/tools_tmp"
+          LP_BASE="https://raw.githubusercontent.com/Exynos-nibba/lpunpack-lpmake-mirror/d0f9da322b764871e54072d1b3e9d67c09cd715c/binary"
+
+          (
+            gh release download --repo sekaiacg/erofs-utils --pattern '*Linux_x86_64.zip' --dir "$TDIR/erofs"
+            unzip -q -o "$TDIR"/erofs/*Linux_x86_64.zip -d "$TDIR/erofs/unpacked"
+            sudo install -m 0755 "$(find "$TDIR/erofs/unpacked" -type f -name extract.erofs | head -n1)" /usr/local/bin/extract.erofs
+          ) &
+
+          (
+            curl -fsSL "$LP_BASE/lpunpack" -o "$TDIR/lpunpack"
+            sudo install -m 0755 "$TDIR/lpunpack" /usr/local/bin/lpunpack
+          ) &
+
+          (
+            python3 -m pip install -q --break-system-packages playwright
+            python3 -m playwright install --with-deps chromium >/dev/null
+          ) &
+
+          wait
+          rm -rf "$TDIR"
+          which aria2c extract.erofs lpunpack simg2img
+
+      - name: Download & unpack Reference (Booted) super.img
+        env:
+          WORKDIR: ${{ steps.prep.outputs.workdir }}
+          REF_URL: ${{ inputs.reference_rom_url }}
+        run: |
+          set -euo pipefail
+          ./scripts/download_fast.sh "$REF_URL" "$WORKDIR/dl_ref" "ref_super.img"
+
+          python3 ./scripts/lp_inspect.py "$WORKDIR/dl_ref/ref_super.img" -o "$WORKDIR/ref_meta.json"
+
+          MAGIC=$(xxd -p -l 4 "$WORKDIR/dl_ref/ref_super.img")
+          if [ "$MAGIC" = "3aff26ed" ]; then
+            echo ">>> Converting sparse Reference super.img -> raw..."
+            simg2img "$WORKDIR/dl_ref/ref_super.img" "$WORKDIR/dl_ref/ref_raw.img"
+            rm -f "$WORKDIR/dl_ref/ref_super.img"
+            lpunpack "$WORKDIR/dl_ref/ref_raw.img" "$WORKDIR/ref_imgs"
+            rm -f "$WORKDIR/dl_ref/ref_raw.img"
+          else
+            lpunpack "$WORKDIR/dl_ref/ref_super.img" "$WORKDIR/ref_imgs"
+            rm -f "$WORKDIR/dl_ref/ref_super.img"
+          fi
+
+          ls -lh "$WORKDIR/ref_imgs"
+          df -h "$WORKDIR"
+
+      - name: Download & unpack Workflow Port super.img
+        env:
+          WORKDIR: ${{ steps.prep.outputs.workdir }}
+          WF_URL: ${{ inputs.workflow_rom_url }}
+        run: |
+          set -euo pipefail
+          ./scripts/download_fast.sh "$WF_URL" "$WORKDIR/dl_wf" "wf_super.img"
+
+          python3 ./scripts/lp_inspect.py "$WORKDIR/dl_wf/wf_super.img" -o "$WORKDIR/wf_meta.json"
+
+          MAGIC=$(xxd -p -l 4 "$WORKDIR/dl_wf/wf_super.img")
+          if [ "$MAGIC" = "3aff26ed" ]; then
+            echo ">>> Converting sparse Workflow super.img -> raw..."
+            simg2img "$WORKDIR/dl_wf/wf_super.img" "$WORKDIR/dl_wf/wf_raw.img"
+            rm -f "$WORKDIR/dl_wf/wf_super.img"
+            lpunpack "$WORKDIR/dl_wf/wf_raw.img" "$WORKDIR/wf_imgs"
+            rm -f "$WORKDIR/dl_wf/wf_raw.img"
+          else
+            lpunpack "$WORKDIR/dl_wf/wf_super.img" "$WORKDIR/wf_imgs"
+            rm -f "$WORKDIR/dl_wf/wf_super.img"
+          fi
+
+          ls -lh "$WORKDIR/wf_imgs"
+          df -h "$WORKDIR"
+
+      - name: Unpack both product.img & run deep bit-for-bit comparison
+        env:
+          WORKDIR: ${{ steps.prep.outputs.workdir }}
+        run: |
+          set -euo pipefail
+          NPROC=$(nproc)
+
+          detect_fs() {
+            python3 -c '
+          import struct, sys
+          with open(sys.argv[1], "rb") as f:
+              f.seek(1024); e = struct.unpack("<I", f.read(4))[0]
+              f.seek(1080); x = struct.unpack("<H", f.read(2))[0]
+          print("erofs" if e == 0xE0F5E1E2 else ("ext4" if x == 0xEF53 else "other"))
+          ' "$1"
+          }
+
+          find_product() {
+            local d="$1"
+            for name in product.img product_a.img product_b.img; do
+              if [ -s "$d/$name" ]; then
+                echo "$d/$name"
+                return 0
+              fi
+            done
+            return 1
+          }
+
+          REF_PROD_IMG=$(find_product "$WORKDIR/ref_imgs")
+          WF_PROD_IMG=$(find_product "$WORKDIR/wf_imgs")
+
+          REF_FS=$(detect_fs "$REF_PROD_IMG")
+          WF_FS=$(detect_fs "$WF_PROD_IMG")
+          echo ">>> product.img filesystems: Reference=$REF_FS, Workflow=$WF_FS"
+
+          MOUNTS=()
+          cleanup() {
+            for m in "${MOUNTS[@]}"; do
+              mountpoint -q "$m" 2>/dev/null && sudo umount "$m" || true
+            done
+          }
+          trap cleanup EXIT
+
+          REF_ROOT=""
+          REF_CFG=""
+          if [ "$REF_FS" = "erofs" ]; then
+            extract.erofs -i "$REF_PROD_IMG" -x -s -T"$NPROC" -o "$WORKDIR/ref_prod"
+            REF_ROOT=$(find "$WORKDIR/ref_prod" -maxdepth 1 -mindepth 1 -type d ! -name config | head -n1)
+            REF_CFG="$WORKDIR/ref_prod/config"
+          else
+            mkdir -p "$WORKDIR/ref_prod/mnt"
+            sudo mount -o ro,loop "$REF_PROD_IMG" "$WORKDIR/ref_prod/mnt"
+            MOUNTS+=("$WORKDIR/ref_prod/mnt")
+            REF_ROOT="$WORKDIR/ref_prod/mnt"
+          fi
+
+          WF_ROOT=""
+          WF_CFG=""
+          if [ "$WF_FS" = "erofs" ]; then
+            extract.erofs -i "$WF_PROD_IMG" -x -s -T"$NPROC" -o "$WORKDIR/wf_prod"
+            WF_ROOT=$(find "$WORKDIR/wf_prod" -maxdepth 1 -mindepth 1 -type d ! -name config | head -n1)
+            WF_CFG="$WORKDIR/wf_prod/config"
+          else
+            mkdir -p "$WORKDIR/wf_prod/mnt"
+            sudo mount -o ro,loop "$WF_PROD_IMG" "$WORKDIR/wf_prod/mnt"
+            MOUNTS+=("$WORKDIR/wf_prod/mnt")
+            WF_ROOT="$WORKDIR/wf_prod/mnt"
+          fi
+
+          python3 ./scripts/compare_super.py \
+            --ref-meta "$WORKDIR/ref_meta.json" \
+            --wf-meta "$WORKDIR/wf_meta.json" \
+            --ref-imgs "$WORKDIR/ref_imgs" \
+            --wf-imgs "$WORKDIR/wf_imgs" \
+            --ref-product-root "$REF_ROOT" \
+            --wf-product-root "$WF_ROOT" \
+            --ref-product-cfg-dir "$REF_CFG" \
+            --wf-product-cfg-dir "$WF_CFG" \
+            --report-dir "$WORKDIR/report"
+
+          cat "$WORKDIR/report/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload full diff report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: port-comparison-report
+          path: ${{ steps.prep.outputs.workdir }}/report/*
+          retention-days: 7

@@ -59,37 +59,19 @@ curl_fast() {
 
 download_gofile() {
   local gf_url="$1"
-  local content_id
-  content_id=$(echo "$gf_url" | sed -nE 's|.*gofile\.io/d/([A-Za-z0-9]+).*|\1|p')
-  if [ -z "$content_id" ]; then
-    echo "::error::Invalid Gofile URL: $gf_url"
-    return 1
+  local script_dir
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+  if ! python3 -c "import playwright" 2>/dev/null; then
+    echo ">>> Installing Playwright + Chromium for Gofile resolver..."
+    command -v pip3 >/dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends -qq python3-pip)
+    python3 -m pip install -q --break-system-packages playwright
+    python3 -m playwright install --with-deps chromium >/dev/null
   fi
-  echo ">>> Creating guest Gofile token for $content_id..."
-  local token
-  token=$(curl -fsSL -X POST "https://api.gofile.io/accounts" | jq -r '.data.token // empty')
-  if [ -z "$token" ]; then
-    echo "::error::Failed to obtain Gofile guest token"
-    return 1
-  fi
-  local wt
-  wt=$(curl -fsSL "https://gofile.io/dist/js/config.js" | grep -oE 'wt\s*[:=]\s*["'\''][^"'\'']+["'\'']' | head -n1 | sed -E 's/.*["'\'']([^"'\'']+)["'\''].*/\1/' || echo "4fd6sg89d7s6")
-  local resp
-  resp=$(curl -fsSL -H "Authorization: Bearer $token" -H "X-Website-Token: $wt" "https://api.gofile.io/contents/${content_id}?wt=${wt}")
-  local link fname
-  link=$(echo "$resp" | jq -r '[.data.children[] | select(.type=="file")] | sort_by(-.size) | .[0].link // empty')
-  fname=$(echo "$resp" | jq -r '[.data.children[] | select(.type=="file")] | sort_by(-.size) | .[0].name // empty')
-  if [ -z "$link" ]; then
-    echo "::error::Failed to resolve Gofile direct link (response: $resp)"
-    return 1
-  fi
-  local target_name="${OUT_NAME:-$fname}"
-  echo ">>> Resolved Gofile file: $target_name"
-  aria2c -x 16 -s 16 -k 1M --file-allocation=none --allow-overwrite=true \
-    --header="Cookie: accountToken=${token}" \
-    --header="User-Agent: ${UA}" \
-    --header="Referer: https://gofile.io/" \
-    -o "$target_name" "$link"
+
+  local out_args=()
+  [ -n "$OUT_NAME" ] && out_args=(-o "$OUT_NAME")
+  python3 "$script_dir/gofile_fetch.py" "$gf_url" "$OUT_DIR" "${out_args[@]}"
 }
 
 download_gdrive() {
@@ -251,7 +233,7 @@ download_single() {
     [ -n "$direct_url" ] || { echo "::error::Failed to resolve MediaFire URL"; return 1; }
     aria2_fast "$direct_url" || curl_fast "$direct_url"
 
-  elif [[ "$src" == *"gofile.io/d/"* ]]; then
+  elif [[ "$src" == *"gofile.io/"* ]]; then
     echo ">>> Detected Gofile link"
     download_gofile "$src"
 
